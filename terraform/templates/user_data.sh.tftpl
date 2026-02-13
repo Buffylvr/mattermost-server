@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+exec > >(tee /var/log/mattermost-setup.log) 2>&1
+echo "=== Mattermost setup started at $(date) ==="
+
+# Install Docker
+dnf update -y
+dnf install -y docker
+systemctl enable --now docker
+
+# Create data directories
+mkdir -p /opt/mattermost/{config,data,logs,plugins,client-plugins}
+
+# Build the database connection string
+DB_CONN="postgres://${db_username}:${db_password}@${db_host}:${db_port}/${db_name}?sslmode=disable&connect_timeout=10"
+
+# Run Mattermost container
+docker run -d \
+  --name mattermost \
+  --restart unless-stopped \
+  -p 8065:8065 \
+  -v /opt/mattermost/config:/mattermost/config \
+  -v /opt/mattermost/data:/mattermost/data \
+  -v /opt/mattermost/logs:/mattermost/logs \
+  -v /opt/mattermost/plugins:/mattermost/plugins \
+  -v /opt/mattermost/client-plugins:/mattermost/client/plugins \
+  -e MM_SQLSETTINGS_DRIVERNAME=postgres \
+  -e MM_SQLSETTINGS_DATASOURCE="$DB_CONN" \
+  -e MM_FILESETTINGS_DRIVERNAME=amazons3 \
+  -e MM_FILESETTINGS_AMAZONS3BUCKET="${s3_bucket}" \
+  -e MM_FILESETTINGS_AMAZONS3REGION="${aws_region}" \
+  -e MM_SERVICESETTINGS_SITEURL="${site_url}" \
+  -e MM_SERVICESETTINGS_LISTENADDRESS=":8065" \
+  -e MM_PLUGINSETTINGS_ENABLEUPLOADS=true \
+  "${docker_image}"
+
+# Wait for Mattermost to be ready
+echo "Waiting for Mattermost to start..."
+for i in $(seq 1 60); do
+  if curl -sf http://localhost:8065/api/v4/system/ping > /dev/null 2>&1; then
+    echo "Mattermost is ready after $${i}0 seconds"
+    break
+  fi
+  sleep 10
+done
+
+echo "=== Mattermost setup completed at $(date) ==="
